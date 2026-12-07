@@ -180,6 +180,32 @@ function sanitize(html, finalUrl) {
   return { html: $.html(), title };
 }
 
+/* ---------- 動的ページ向けフォールバック（リーダー経由で本文テキスト化） ---------- */
+async function fetchViaReader(u) {
+  const r = await fetch('https://r.jina.ai/' + u.href, {
+    signal: AbortSignal.timeout(30000),
+    headers: { Accept: 'text/plain', 'User-Agent': UA },
+  });
+  if (!r.ok) throw new Error('reader status ' + r.status);
+  return await r.text();
+}
+
+function readerTextToHtml(md, fallbackTitle) {
+  const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  let title = fallbackTitle || '';
+  const blocks = [];
+  for (const raw of String(md).split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line === '---') continue;
+    if (line.startsWith('Title: ')) { if (!title) title = line.slice(7).trim(); continue; }
+    if (line.startsWith('URL Source:') || line.startsWith('Published Time:') || line.startsWith('Markdown Content:')) continue;
+    const h = /^#{1,6}\s+(.*)$/.exec(line);
+    if (h) { if (!title) title = h[1].trim(); blocks.push('<h2>' + esc(h[1].trim()) + '</h2>'); }
+    else blocks.push('<p>' + esc(line) + '</p>');
+  }
+  return { html: '<!doctype html><html><head><title>' + esc(title) + '</title></head><body><article>' + blocks.join('\n') + '</article></body></html>', title };
+}
+
 async function loadPage(input) {
   const u = assertPublicUrl(input);
   if (!(await robotsAllows(u))) throw new ApiError(403, 'ROBOTS_DISALLOWED', 'このサイトのrobots.txtにより取得が許可されていないため、翻訳できません。');
@@ -191,8 +217,18 @@ async function loadPage(input) {
   const fu = new URL(r.url);
   if (fu.pathname !== u.pathname && /\/(log-?in|sign-?in|signin|auth|sso)\b/i.test(fu.pathname) && !/\/(log-?in|sign-?in|signin|auth|sso)\b/i.test(u.pathname))
     throw new ApiError(403, 'LOGIN_REQUIRED', 'ログインページへ転送されました。ログインが必要なページは翻訳できません。');
-  const { html, title } = sanitize(r.text, r.url);
-  return { html, title, finalUrl: r.url };
+    try {
+    const { html, title } = sanitize(r.text, r.url);
+    return { html, title, finalUrl: r.url };
+  } catch (e) {
+    if (!(e instanceof ApiError) || !['DYNAMIC_PAGE', 'NO_TEXT'].includes(e.code)) throw e;
+    let md = '';
+    try { md = await fetchViaReader(u); } catch { throw e; }
+    if (md.replace(/\s+/g, ' ').trim().length < 200) throw e;
+    const built = readerTextToHtml(md, '');
+    const { html, title } = sanitize(built.html, r.url);
+    return { html, title: title || built.title, finalUrl: r.url };
+  }
 }
 
 /* ---------- OpenAI 翻訳 ---------- */
