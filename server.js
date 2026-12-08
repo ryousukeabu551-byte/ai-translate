@@ -192,18 +192,46 @@ async function fetchViaReader(u) {
 
 function readerTextToHtml(md, fallbackTitle) {
   const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const inline = (s) => {
+    let t = esc(s);
+    t = t.replace(/`([^`]+)`/g, '<code>$1</code>');
+    t = t.replace(/!\[([^\]]*)\]\((https?:[^)\s]+)\)/g, (m, alt, src) => '<img alt="' + alt.replace(/"/g, '&quot;') + '" src="' + src.replace(/"/g, '&quot;') + '">');
+    t = t.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, (m, txt, href) => '<a href="' + href.replace(/"/g, '&quot;') + '">' + txt + '</a>');
+    t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    t = t.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, '<em>$1</em>');
+      return t;
+  };
   let title = fallbackTitle || '';
   const blocks = [];
+  let listType = null;
+  let quote = [];
+  const closeList = () => { if (listType) { blocks.push(listType === 'ul' ? '</ul>' : '</ol>'); listType = null; } };
+  const flushQuote = () => { if (quote.length) { blocks.push('<blockquote>' + quote.map((q) => '<p>' + inline(q) + '</p>').join('') + '</blockquote>'); quote = []; } };
   for (const raw of String(md).split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line || line === '---') continue;
-    if (line.startsWith('Title: ')) { if (!title) title = line.slice(7).trim(); continue; }
-    if (line.startsWith('URL Source:') || line.startsWith('Published Time:') || line.startsWith('Markdown Content:')) continue;
-    const h = /^#{1,6}\s+(.*)$/.exec(line);
-    if (h) { if (!title) title = h[1].trim(); blocks.push('<h2>' + esc(h[1].trim()) + '</h2>'); }
-    else blocks.push('<p>' + esc(line) + '</p>');
+       const line = raw.trim();
+  if (!line) { closeList(); flushQuote(); continue; }
+  if (line.startsWith('Title: ')) { if (!title) title = line.slice(7).trim(); continue; }
+  if (line.startsWith('URL Source:') || line.startsWith('Published Time:') || line.startsWith('Markdown Content:')) continue;
+  if (line === '---') { closeList(); flushQuote(); blocks.push('<hr>'); continue; }
+  const h = /^(#{1,6})\s+(.*)$/.exec(line);
+  if (h) { closeList(); flushQuote(); if (!title) title = h[2].trim(); blocks.push('<h' + h[1].length + '>' + inline(h[2].trim()) + '</h' + h[1].length + '>'); continue; }
+  const q = /^>\s?(.*)$/.exec(line);
+  if (q) { closeList(); quote.push(q[1]); continue; }
+  const ul = /^[-*+]\s+(.*)$/.exec(line);
+  const ol = /^\d+[.)]\s+(.*)$/.exec(line);
+  if (ul || ol) {
+    flushQuote();
+    const type = ul ? 'ul' : 'ol';
+    if (listType !== type) { closeList(); blocks.push('<' + type + '>'); listType = type; }
+    blocks.push('<li>' + inline((ul || ol)[1]) + '</li>');
+    continue;
   }
-  return { html: '<!doctype html><html><head><title>' + esc(title) + '</title></head><body><article>' + blocks.join('\n') + '</article></body></html>', title };
+  closeList(); flushQuote();
+  blocks.push('<p>' + inline(line) + '</p>');
+}
+closeList(); flushQuote();
+const css = 'body{font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif;line-height:1.8;color:#222;background:#fff;margin:0;padding:16px}article{max-width:680px;margin:0 auto}img{max-width:100%;height:auto}a{color:#0b57d0}blockquote{border-left:4px solid #ddd;margin:1em 0;padding:.2em 1em;color:#555}code{background:#f2f2f2;padding:.1em .3em;border-radius:4px}h1,h2,h3,h4,h5,h6{line-height:1.4}';
+return { html: '<!doctype html><html><head><title>' + esc(title) + '</title><style>' + css + '</style></head><body><article>' + blocks.join('\n') + '</article></body></html>', title };
 }
 
 async function loadPage(input) {
